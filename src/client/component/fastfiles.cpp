@@ -40,9 +40,16 @@ namespace fastfiles
 		utils::hook::detour db_add_xasset_hook;
 		utils::hook::detour sys_createfile_hook;
 
+		char last_zone_name[256]{};
+		char last_asset_name[256]{};
+		volatile int last_asset_type = -1;
+		volatile int pending_asset_type = -1;
+
 		void db_try_load_x_file_internal_stub(const char* zone_name, const unsigned int zone_flags,
 			const bool is_base_map, const bool was_paused, const int failure_mode)
 		{
+			strncpy_s(last_zone_name, zone_name, _TRUNCATE);
+
 			current_fastfile.access([&](std::string& fastfile)
 			{
 				fastfile = zone_name;
@@ -106,7 +113,15 @@ namespace fastfiles
 				dump_gsc_script(header.scriptfile->name ? header.scriptfile->name : "__unnamed__", header);
 			}
 
+			pending_asset_type = type;
 			auto result = db_add_xasset_hook.invoke<game::XAssetHeader>(type, header_ptr);
+			pending_asset_type = -1;
+
+			game::XAsset asset{type, header};
+			const auto* name = game::DB_GetXAssetName(&asset);
+			strncpy_s(last_asset_name, name ? name : "", _TRUNCATE);
+			last_asset_type = type;
+
 			return result;
 		}
 
@@ -685,6 +700,17 @@ namespace fastfiles
 	bool is_stock_map(const std::string& name)
 	{
 		return fastfiles::exists(name, true);
+	}
+
+	std::string get_load_state()
+	{
+		const auto type_name = [](const int type)
+		{
+			return type >= 0 && type < game::ASSET_TYPE_COUNT ? game::g_assetNames[type] : "none";
+		};
+
+		return utils::string::va("zone: %s, last asset: %s (%s), adding: %s",
+			last_zone_name, last_asset_name, type_name(last_asset_type), type_name(pending_asset_type));
 	}
 
 	class component final : public component_interface

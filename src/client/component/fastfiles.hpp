@@ -3,6 +3,7 @@
 namespace fastfiles
 {
 	std::string get_current_fastfile();
+	std::string get_load_state();
 	bool exists(const std::string& zone, bool ignore_usermap = false);
 
 	void set_usermap(const std::string& usermap);

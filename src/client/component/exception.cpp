@@ -1,5 +1,7 @@
 #include <std_include.hpp>
 #include "loader/component_loader.hpp"
+#include "callstack.hpp"
+#include "fastfiles.hpp"
 #include "scheduler.hpp"
 
 #include "game/game.hpp"
@@ -7,6 +9,7 @@
 
 #include <utils/hook.hpp>
 #include <utils/io.hpp>
+#include <utils/nt.hpp>
 #include <utils/string.hpp>
 #include <utils/thread.hpp>
 #include <utils/compression.hpp>
@@ -74,6 +77,79 @@ namespace exception
 			return timestamp;
 		}
 
+		bool is_game_thread()
+		{
+			return game::threadIds[game::THREAD_CONTEXT_MAIN] == GetCurrentThreadId();
+		}
+
+		const char* get_exception_string(const DWORD exception)
+		{
+#define EXCEPTION_CASE(CODE) case EXCEPTION_##CODE: return "EXCEPTION_" #CODE
+			switch (exception)
+			{
+				EXCEPTION_CASE(ACCESS_VIOLATION);
+				EXCEPTION_CASE(DATATYPE_MISALIGNMENT);
+				EXCEPTION_CASE(BREAKPOINT);
+				EXCEPTION_CASE(SINGLE_STEP);
+				EXCEPTION_CASE(ARRAY_BOUNDS_EXCEEDED);
+				EXCEPTION_CASE(FLT_DENORMAL_OPERAND);
+				EXCEPTION_CASE(FLT_DIVIDE_BY_ZERO);
+				EXCEPTION_CASE(FLT_INEXACT_RESULT);
+				EXCEPTION_CASE(FLT_INVALID_OPERATION);
+				EXCEPTION_CASE(FLT_OVERFLOW);
+				EXCEPTION_CASE(FLT_STACK_CHECK);
+				EXCEPTION_CASE(FLT_UNDERFLOW);
+				EXCEPTION_CASE(INT_DIVIDE_BY_ZERO);
+				EXCEPTION_CASE(INT_OVERFLOW);
+				EXCEPTION_CASE(PRIV_INSTRUCTION);
+				EXCEPTION_CASE(IN_PAGE_ERROR);
+				EXCEPTION_CASE(ILLEGAL_INSTRUCTION);
+				EXCEPTION_CASE(NONCONTINUABLE_EXCEPTION);
+				EXCEPTION_CASE(STACK_OVERFLOW);
+				EXCEPTION_CASE(INVALID_DISPOSITION);
+				EXCEPTION_CASE(GUARD_PAGE);
+				EXCEPTION_CASE(INVALID_HANDLE);
+			default:
+				return "UNKNOWN";
+			}
+#undef EXCEPTION_CASE
+		}
+
+		std::string get_memory_registers(const LPEXCEPTION_POINTERS exceptioninfo)
+		{
+			const auto* ctx = exceptioninfo->ContextRecord;
+			if (!ctx)
+			{
+				return {};
+			}
+
+			std::string registers("registers:\r\n{\r\n");
+			const auto add = [&registers](const char* key, const DWORD64 value)
+			{
+				registers.append(utils::string::va("\t%s = 0x%llX\r\n", key, value));
+			};
+
+			add("rax", ctx->Rax);
+			add("rbx", ctx->Rbx);
+			add("rcx", ctx->Rcx);
+			add("rdx", ctx->Rdx);
+			add("rsp", ctx->Rsp);
+			add("rbp", ctx->Rbp);
+			add("rsi", ctx->Rsi);
+			add("rdi", ctx->Rdi);
+			add("r8", ctx->R8);
+			add("r9", ctx->R9);
+			add("r10", ctx->R10);
+			add("r11", ctx->R11);
+			add("r12", ctx->R12);
+			add("r13", ctx->R13);
+			add("r14", ctx->R14);
+			add("r15", ctx->R15);
+			add("rip", ctx->Rip);
+
+			return registers.append("}");
+		}
+
 		std::string generate_crash_info(const LPEXCEPTION_POINTERS exceptioninfo)
 		{
 			std::string info{};
@@ -88,8 +164,23 @@ namespace exception
 			line("Version: "s + VERSION);
 			line("Environment: "s + (game::environment::is_dedi() ? "Dedicated" : "Base"));
 			line("Timestamp: "s + get_timestamp());
-			line(utils::string::va("Exception: 0x%08X", exceptioninfo->ExceptionRecord->ExceptionCode));
-			line(utils::string::va("Address: 0x%llX", exceptioninfo->ExceptionRecord->ExceptionAddress));
+			line("");
+			line(utils::string::va("Exception: 0x%08X (%s)", exceptioninfo->ExceptionRecord->ExceptionCode,
+				get_exception_string(exceptioninfo->ExceptionRecord->ExceptionCode)));
+			line(utils::string::va("Address: 0x%llX [%s]", exceptioninfo->ExceptionRecord->ExceptionAddress,
+				utils::nt::library::get_by_address(exceptioninfo->ExceptionRecord->ExceptionAddress).get_name().data()));
+			line(utils::string::va("Base: 0x%llX", game::base_address));
+			line(utils::string::va("Main Module: %s [0x%llX]", utils::nt::library{}.get_name().data(), utils::nt::library{}.get_ptr()));
+			line(utils::string::va("Thread ID: %d (%s)", GetCurrentThreadId(), is_game_thread() ? "Main Thread" : "Auxiliary Thread"));
+			line("Fastfile: " + fastfiles::get_load_state());
+
+			if (exceptioninfo->ExceptionRecord->ExceptionCode == EXCEPTION_ACCESS_VIOLATION)
+			{
+				const auto access = exceptioninfo->ExceptionRecord->ExceptionInformation[0];
+				line(utils::string::va("Extended Info: Attempted to %s 0x%llX",
+					access == 1 ? "write to" : (access == 8 ? "execute" : "read from"),
+					exceptioninfo->ExceptionRecord->ExceptionInformation[1]));
+			}
 
 #pragma warning(push)
 #pragma warning(disable: 4996)
@@ -100,6 +191,10 @@ namespace exception
 #pragma warning(pop)
 
 			line(utils::string::va("OS Version: %u.%u", version_info.dwMajorVersion, version_info.dwMinorVersion));
+
+			line("");
+			line(callstack::get_summary(exceptioninfo->ContextRecord));
+			line(get_memory_registers(exceptioninfo));
 
 			return info;
 		}
