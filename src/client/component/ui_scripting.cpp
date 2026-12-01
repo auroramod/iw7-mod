@@ -207,7 +207,7 @@ namespace ui_scripting
 			lua["io"]["directoryexists"] = utils::io::directory_exists;
 			lua["io"]["listfiles"] = utils::io::list_files;
 			lua["io"]["readfile"] = static_cast<std::string(*)(const std::string&)>(utils::io::read_file);
-			lua["io"]["zoneexists"] = [](const std::string& zone)
+			const auto zone_exists = [](const std::string& zone)
 			{
 				if (fastfiles::exists(zone, false))
 				{
@@ -216,6 +216,13 @@ namespace ui_scripting
 
 				return utils::io::file_exists(utils::string::va("usermaps/%s/%s.ff", zone.data(), zone.data()));
 			};
+
+			lua["io"]["zoneexists"] = zone_exists;
+
+			if (lua.get("Engine").is<table>())
+			{
+				lua["Engine"]["IsLevelInFileSystem"] = zone_exists;
+			}
 
 			using game = table;
 			auto game_type = game();
