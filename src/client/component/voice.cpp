@@ -16,7 +16,8 @@ namespace voice
 		constexpr auto max_frames = 10;
 		constexpr auto max_frame_size = 254;
 		constexpr auto max_packet_size = 1200;
-		constexpr auto max_bytes_per_second = 4096;
+		constexpr auto max_bytes_per_second = 4096u;
+		constexpr auto max_packets_per_second = 100;
 
 		constexpr auto cs_player_info = 0xF1A;
 
@@ -34,8 +35,9 @@ namespace voice
 
 		struct talker_usage
 		{
-			int time;
-			int bytes;
+			std::uint32_t time;
+			size_t bytes;
+			int packets;
 		};
 
 		talker_usage talker_usages[max_clients]{};
@@ -162,15 +164,16 @@ namespace voice
 		bool use_bandwidth(const int talker, const size_t size)
 		{
 			auto& usage = talker_usages[talker];
-			const auto now = game::Sys_Milliseconds();
+			const auto now = static_cast<std::uint32_t>(game::Sys_Milliseconds());
 
 			if (now - usage.time >= 1000)
 			{
-				usage = { now, 0 };
+				usage = { now, 0, 0 };
 			}
 
-			usage.bytes += static_cast<int>(size);
-			return usage.bytes <= max_bytes_per_second;
+			usage.bytes += size;
+			usage.packets++;
+			return usage.bytes <= max_bytes_per_second && usage.packets <= max_packets_per_second;
 		}
 
 		void relay_frames(const int talker, const std::uint32_t recipients, const std::vector<std::string_view>& frames)
@@ -191,7 +194,7 @@ namespace voice
 				{
 					play_frames(talker, frames);
 				}
-				else
+				else if (client->remoteAddress.type == game::NA_IP)
 				{
 					network::send(client->remoteAddress, "voiceData", data);
 				}
@@ -352,6 +355,14 @@ namespace voice
 			}
 		}
 
+		void cl_voice_check_connectivity_stub(game::SessionData* session, const int controller_index, const int local_client_num)
+		{
+			if (!is_client_relaying())
+			{
+				utils::hook::invoke<void>(0x14037C640, session, controller_index, local_client_num);
+			}
+		}
+
 		std::uint64_t get_player_xuid(const int client_num)
 		{
 			const std::string info = game::CL_GetConfigString(cs_player_info + client_num);
@@ -405,9 +416,16 @@ namespace voice
 				return;
 			}
 
+			const auto local_xuid = session->dyn.users[local_talker].xuid;
+
 			for (auto i = 0; i < max_clients; i++)
 			{
-				const auto xuid = i == local_talker ? 0 : get_player_xuid(i);
+				auto xuid = get_player_xuid(i);
+				if (xuid == local_xuid)
+				{
+					xuid = 0;
+				}
+
 				if (registered_talkers[i] != xuid)
 				{
 					unregister_talker(session, i);
@@ -449,6 +467,7 @@ namespace voice
 			cl_voice_flush_hook.create(0x14037D5C0, cl_voice_flush_stub);
 			utils::hook::call(0x14099E349, get_address_reference_stub);
 			utils::hook::call(0x1409B0714, cl_voice_receive_stub);
+			utils::hook::call(0x14037CD9F, cl_voice_check_connectivity_stub);
 
 			scheduler::loop(update_talkers, scheduler::pipeline::main, 250ms);
 		}
