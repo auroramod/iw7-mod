@@ -1,8 +1,10 @@
 #include <std_include.hpp>
 #include "loader/component_loader.hpp"
+
 #include "callstack.hpp"
 #include "fastfiles.hpp"
 #include "scheduler.hpp"
+#include "system_check.hpp"
 
 #include "game/game.hpp"
 #include "game/dvars.hpp"
@@ -12,7 +14,6 @@
 #include <utils/nt.hpp>
 #include <utils/string.hpp>
 #include <utils/thread.hpp>
-#include <utils/compression.hpp>
 
 #include <exception/minidump.hpp>
 
@@ -22,13 +23,63 @@ namespace exception
 {
 	namespace
 	{
-		const char* crash_name;
+		game::dvar_t* cg_legacy_crash_handling = nullptr;
 
 		thread_local struct
 		{
 			DWORD code = 0;
 			PVOID address = nullptr;
 		} exception_data;
+
+		struct
+		{
+			std::chrono::time_point<std::chrono::high_resolution_clock> last_recovery{};
+			std::atomic<int> recovery_counts = {0};
+		} recovery_data;
+
+		bool is_game_thread()
+		{
+			static std::vector<int> allowed_threads =
+			{
+				game::THREAD_CONTEXT_MAIN,
+			};
+
+			const auto self_id = GetCurrentThreadId();
+			for (const auto& index : allowed_threads)
+			{
+				if (game::threadIds[index] == self_id)
+				{
+					return true;
+				}
+			}
+
+			return false;
+		}
+
+		bool is_exception_interval_too_short()
+		{
+			const auto delta = std::chrono::high_resolution_clock::now() - recovery_data.last_recovery;
+			return delta < 1min;
+		}
+
+		bool too_many_exceptions_occured()
+		{
+			return recovery_data.recovery_counts >= 3;
+		}
+
+		volatile bool& is_initialized()
+		{
+			static volatile bool initialized = false;
+			return initialized;
+		}
+
+		bool is_recoverable()
+		{
+			return is_initialized()
+				&& is_game_thread()
+				&& !is_exception_interval_too_short()
+				&& !too_many_exceptions_occured();
+		}
 
 		void show_mouse_cursor()
 		{
@@ -37,9 +88,19 @@ namespace exception
 
 		void display_error_dialog()
 		{
-			std::string error_str = utils::string::va("Fatal error (0x%08X) at 0x%p.\n"
-				"A minidump has been written at: %s\n\n",
-				exception_data.code, exception_data.address, crash_name);
+			std::string error_str = utils::string::va("Fatal error (0x%08X) at 0x%p (0x%p).\n"
+			                                          "A minidump has been written.\n\n",
+			                                          exception_data.code, exception_data.address,
+			                                          reinterpret_cast<uint64_t>(exception_data.address) - game::base_address);
+
+			if (!system_check::is_valid())
+			{
+				error_str += "Make sure to get supported game files to avoid such crashes!";
+			}
+			else
+			{
+				error_str += "Make sure to update your graphics card drivers and install operating system updates!";
+			}
 
 			utils::thread::suspend_other_threads();
 			show_mouse_cursor();
@@ -50,7 +111,33 @@ namespace exception
 
 		void reset_state()
 		{
-			display_error_dialog();
+			if (cg_legacy_crash_handling && cg_legacy_crash_handling->current.enabled)
+			{
+				display_error_dialog();
+			}
+
+			// TODO: Add a limit for dedi restarts
+			if (game::environment::is_dedi())
+			{
+				utils::nt::relaunch_self();
+				utils::nt::terminate(exception_data.code);
+			}
+
+			if (is_recoverable())
+			{
+				recovery_data.last_recovery = std::chrono::high_resolution_clock::now();
+				++recovery_data.recovery_counts;
+
+				game::Com_Error(game::ERR_DROP, "Fatal error (0x%08X) at 0x%p.\nA minidump has been written.\n\n"
+				                "IW7-Mod has tried to recover your game, but it might not run stable anymore.\n\n"
+				                "Make sure to update your graphics card drivers and install operating system updates!\n"
+				                "Closing or restarting Steam might also help.",
+				                exception_data.code, exception_data.address);
+			}
+			else
+			{
+				display_error_dialog();
+			}
 		}
 
 		size_t get_reset_state_stub()
@@ -68,18 +155,13 @@ namespace exception
 		std::string get_timestamp()
 		{
 			tm ltime{};
-			char timestamp[MAX_PATH] = { 0 };
+			char timestamp[MAX_PATH] = {0};
 			const auto time = _time64(nullptr);
 
 			_localtime64_s(&ltime, &time);
 			strftime(timestamp, sizeof(timestamp) - 1, "%Y-%m-%d-%H-%M-%S", &ltime);
 
 			return timestamp;
-		}
-
-		bool is_game_thread()
-		{
-			return game::threadIds[game::THREAD_CONTEXT_MAIN] == GetCurrentThreadId();
 		}
 
 		const char* get_exception_string(const DWORD exception)
@@ -164,6 +246,8 @@ namespace exception
 			line("Version: "s + VERSION);
 			line("Environment: "s + (game::environment::is_dedi() ? "Dedicated" : "Base"));
 			line("Timestamp: "s + get_timestamp());
+			line("Clean game: "s + (system_check::is_valid() ? "Yes" : "No"));
+			line("OS: "s + (utils::nt::is_wine() ? "wine" : "windows"));
 			line("");
 			line(utils::string::va("Exception: 0x%08X (%s)", exceptioninfo->ExceptionRecord->ExceptionCode,
 				get_exception_string(exceptioninfo->ExceptionRecord->ExceptionCode)));
@@ -201,12 +285,11 @@ namespace exception
 
 		void write_minidump(const LPEXCEPTION_POINTERS exceptioninfo)
 		{
-			crash_name = utils::string::va("minidumps/iw7mod-crash-%s.zip", get_timestamp().data());
+			const std::string crash_dir = utils::string::va("minidumps/iw7-mod-crash-%s",
+			                                                get_timestamp().data());
 
-			utils::compression::zip::archive zip_file{};
-			zip_file.add("crash.dmp", create_minidump(exceptioninfo));
-			zip_file.add("info.txt", generate_crash_info(exceptioninfo));
-			zip_file.write(crash_name, "IW7-Mod Crash Dump");
+			utils::io::write_file(crash_dir + "/crash.dmp", exception::create_minidump(exceptioninfo));
+			utils::io::write_file(crash_dir + "/info.txt", generate_crash_info(exceptioninfo));
 		}
 
 		bool is_harmless_error(const LPEXCEPTION_POINTERS exceptioninfo)
@@ -252,6 +335,17 @@ namespace exception
 
 			set_filter(exception_filter);
 			utils::hook::jump(set_filter, set_unhandled_exception_filter_stub, true);
+
+			scheduler::on_game_initialized([]
+			{
+				is_initialized() = true;
+			});
+		}
+
+		void post_unpack() override
+		{
+			cg_legacy_crash_handling = game::Dvar_RegisterBool("cg_legacyCrashHandling",
+				false, game::DVAR_FLAG_SAVED, "Toggle new crash handling");
 		}
 	};
 }
