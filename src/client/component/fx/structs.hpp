@@ -741,6 +741,12 @@ namespace fx
 		return reinterpret_cast<FxEffect*>(reinterpret_cast<char*>(system->effects) + 8 * effectHandle);
 	}
 
+	inline bool FX_IsLegacyEffectHandle(const unsigned int effectHandle)
+	{
+		const auto offset = 8ull * effectHandle;
+		return offset < FX_EFFECT_LIMIT * sizeof(FxEffect) && offset % sizeof(FxEffect) == 0;
+	}
+
 	inline unsigned int FX_EffectToHandle(const FxSystem* system, const FxEffect* effect)
 	{
 		return static_cast<unsigned int>((reinterpret_cast<const char*>(effect) - reinterpret_cast<const char*>(system->effects)) / 8);

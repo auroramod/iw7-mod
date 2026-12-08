@@ -1618,6 +1618,11 @@ namespace fx
 			for (auto i = 0; i < numRequests; i++)
 			{
 				const auto effectHandle = requests[i].effectHandle;
+				if (!FX_IsLegacyEffectHandle(effectHandle))
+				{
+					continue; // particle system instance (sub_140AC2360)
+				}
+
 				const auto msecBegin = requests[i].msecBegin;
 				auto* effect = FX_EffectFromHandle(system, effectHandle);
 				FX_AddRefToEffect(system, effect);
