@@ -91,6 +91,7 @@ namespace party
 			{"_load.ff", "usermap_load_hash", true},
 			{"_art.ff", "usermap_art_hash", true},
 			{".arena", "usermap_arena_hash", true},
+			{".base", "usermap_base_hash", true},
 			{".pak", "usermap_pak_hash", true},
 			{".sabl", "usermap_sabl_hash", true},
 			{".sabs", "usermap_sabs_hash", true},
@@ -193,7 +194,7 @@ namespace party
 					return;
 				}
 
-				const auto hash = get_file_hash(filename);
+				const auto hash = utils::hash::get_file_hash(filename);
 				console::debug("hash != source_hash => %s != %s\n", source_hash.data(), hash.data());
 				if (hash != source_hash)
 				{

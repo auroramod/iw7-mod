@@ -8,6 +8,7 @@
 #include "console/console.hpp"
 
 #include "filesystem.hpp"
+#include "usermap_base.hpp"
 
 #include <utils/hook.hpp>
 #include <utils/string.hpp>
@@ -58,6 +59,12 @@ namespace fastfiles
 
 		void db_load_x_zone_stub(const char* parent_name, const unsigned int zone_flags, const bool is_base_map, const int failure_mode)
 		{
+			usermap_base::load_before(parent_name, [&](const char* base_zone, const usermap_base::load_mode& mode)
+			{
+				const auto flags = usermap_base::load_flags(zone_flags, mode, game::DB_ZONE_CUSTOM);
+				db_load_x_zone_hook.invoke<void>(base_zone, flags, false, failure_mode);
+			});
+
 			console::info("Loading zone %s\n", parent_name);
 			return db_load_x_zone_hook.invoke<void>(parent_name, zone_flags, is_base_map, failure_mode);
 		}
