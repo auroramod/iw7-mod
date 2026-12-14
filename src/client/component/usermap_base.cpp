@@ -20,47 +20,13 @@ namespace usermap_base
 		constexpr std::uint32_t asset_table_size = 0x19C00;
 		constexpr std::uintptr_t db_loading_zone_index_addr = 0x143A7A7D4;
 
-		struct base_entry
-		{
-			std::string name;
-			bool no_patch = false;
-			bool resident = false;
-		};
-
-		struct asset_override
-		{
-			game::XAssetType type{};
-			std::string name;
-		};
-
-		struct swapped_asset
-		{
-			game::XAssetType type{};
-			std::string name;
-			void* header{};
-			const game::DB_AssetEntry* entry{};
-			std::string holder;
-			std::vector<std::uint8_t> base_bytes;
-			std::vector<std::uint8_t> owned;
-		};
-
-		struct ents_patch
-		{
-			std::uint8_t* buffer{};
-			std::uint32_t size{};
-			std::string zone;
-			std::vector<std::uint32_t> offsets;
-			std::vector<std::uint8_t> original;
-			std::vector<std::uint8_t> written;
-		};
-
 		std::string current_usermap;
 		std::vector<std::string> current_bases;
 		std::vector<asset_override> current_overrides;
 		bool ents_pending = false;
 		bool nav_pending = false;
 
-		std::vector<swapped_asset> swapped_assets;
+		std::deque<swapped_asset> swapped_assets;
 		std::vector<ents_patch> patched_ents;
 
 		utils::hook::detour register_ncs_hook;
@@ -172,9 +138,9 @@ namespace usermap_base
 			return false;
 		}
 
-		void parse_base_file(const std::string& text, std::vector<base_entry>& zones,
-			std::vector<asset_override>& overrides, std::vector<std::string>& rejected)
+		parsed_base parse_base_file(const std::string& text)
 		{
+			parsed_base result{};
 			std::size_t pos = 0;
 			if (text.size() >= 3 && text.compare(0, 3, "\xEF\xBB\xBF") == 0)
 			{
@@ -217,7 +183,7 @@ namespace usermap_base
 						const auto type = parse_override_type(line.substr(1, gap - 1));
 						if (type != game::ASSET_TYPE_COUNT)
 						{
-							overrides.push_back({type, line.substr(gap + 1)});
+							result.overrides.push_back({type, line.substr(gap + 1)});
 						}
 					}
 					continue;
@@ -226,22 +192,22 @@ namespace usermap_base
 				base_entry entry{};
 				bool ok = true;
 				const auto tokens = utils::string::split(line, ' ');
-				for (std::size_t i = 0; i < tokens.size(); ++i)
+				for (const auto& token : tokens)
 				{
-					if (tokens[i].empty())
+					if (token.empty())
 					{
 						continue;
 					}
 
 					if (entry.name.empty())
 					{
-						entry.name = tokens[i];
+						entry.name = token;
 					}
-					else if (tokens[i] == "nopatch" && !entry.no_patch)
+					else if (token == "nopatch" && !entry.no_patch)
 					{
 						entry.no_patch = true;
 					}
-					else if (tokens[i] == "resident" && !entry.resident)
+					else if (token == "resident" && !entry.resident)
 					{
 						entry.resident = true;
 					}
@@ -254,12 +220,12 @@ namespace usermap_base
 
 				if (!ok || !valid_zone_name(entry.name))
 				{
-					rejected.push_back(line);
+					result.rejected.push_back(line);
 					continue;
 				}
 
 				bool merged = false;
-				for (auto& existing : zones)
+				for (auto& existing : result.zones)
 				{
 					if (existing.name == entry.name)
 					{
@@ -272,103 +238,103 @@ namespace usermap_base
 
 				if (!merged)
 				{
-					zones.push_back(std::move(entry));
+					result.zones.push_back(std::move(entry));
 				}
 			}
+
+			return result;
 		}
 
-		std::size_t bounded_strlen(const char* text)
+		bool clone_string_table(game::StringTable* table, swapped_asset& storage)
 		{
-			return text ? strnlen(text, 8192) + 1 : 0;
+			if (table->columnCount <= 0 || table->rowCount <= 0 || !table->values ||
+				static_cast<std::int64_t>(table->columnCount) * table->rowCount > 1000000)
+			{
+				return false;
+			}
+
+			const auto count = static_cast<std::size_t>(table->columnCount) * static_cast<std::size_t>(table->rowCount);
+			storage.strings.clear();
+			storage.strings.reserve(count);
+			storage.table_cells.assign(table->values, table->values + count);
+
+			for (std::size_t i = 0; i < count; ++i)
+			{
+				const auto* src = table->values[i].string;
+				if (src)
+				{
+					storage.strings.emplace_back(src, strnlen(src, 8192));
+					storage.table_cells[i].string = storage.strings.back().c_str();
+				}
+				else
+				{
+					storage.table_cells[i].string = nullptr;
+				}
+			}
+
+			table->values = storage.table_cells.data();
+			return true;
 		}
 
-		bool clone_asset_payload(const game::XAssetType type, void* header, std::vector<std::uint8_t>& owned)
+		bool clone_rawfile(game::RawFile* raw, swapped_asset& storage)
+		{
+			const auto size = raw->compressedLen > 0
+				? static_cast<std::size_t>(raw->compressedLen)
+				: static_cast<std::size_t>(raw->len) + 1;
+			if (!raw->buffer || raw->len < 0 || size > 64u * 1024u * 1024u)
+			{
+				return false;
+			}
+
+			storage.raw_buffer.assign(raw->buffer, raw->buffer + size);
+			raw->buffer = storage.raw_buffer.data();
+			return true;
+		}
+
+		bool clone_net_const_strings(game::NetConstStrings* ncs, swapped_asset& storage)
+		{
+			if (ncs->entryCount == 0 || ncs->entryCount > 1000000 || !ncs->stringList)
+			{
+				return false;
+			}
+
+			storage.strings.clear();
+			storage.strings.reserve(ncs->entryCount);
+			storage.string_ptrs.resize(ncs->entryCount);
+
+			for (unsigned int i = 0; i < ncs->entryCount; ++i)
+			{
+				const auto* src = ncs->stringList[i];
+				if (src)
+				{
+					storage.strings.emplace_back(src, strnlen(src, 8192));
+					storage.string_ptrs[i] = storage.strings.back().c_str();
+				}
+				else
+				{
+					storage.string_ptrs[i] = nullptr;
+				}
+			}
+
+			ncs->stringList = storage.string_ptrs.data();
+			return true;
+		}
+
+		bool clone_asset_payload(const game::XAssetType type, void* header, swapped_asset& storage)
 		{
 			if (type == game::ASSET_TYPE_STRINGTABLE)
 			{
-				auto* table = static_cast<game::StringTable*>(header);
-				if (table->columnCount <= 0 || table->rowCount <= 0 || !table->values ||
-					static_cast<std::int64_t>(table->columnCount) * table->rowCount > 1000000)
-				{
-					return false;
-				}
-
-				const auto count = static_cast<std::size_t>(table->columnCount) * static_cast<std::size_t>(table->rowCount);
-				const auto cells_bytes = count * sizeof(game::StringTableCell);
-				std::size_t total = cells_bytes;
-				for (std::size_t i = 0; i < count; ++i)
-				{
-					total += bounded_strlen(table->values[i].string);
-				}
-
-				owned.assign(total, 0);
-				auto* dst_cells = reinterpret_cast<game::StringTableCell*>(owned.data());
-				auto* dst_text = reinterpret_cast<char*>(owned.data() + cells_bytes);
-				std::memcpy(dst_cells, table->values, cells_bytes);
-
-				for (std::size_t i = 0; i < count; ++i)
-				{
-					const auto len = bounded_strlen(table->values[i].string);
-					dst_cells[i].string = len ? dst_text : nullptr;
-					if (len)
-					{
-						std::memcpy(dst_text, table->values[i].string, len - 1);
-						dst_text += len;
-					}
-				}
-
-				table->values = dst_cells;
-				return true;
+				return clone_string_table(static_cast<game::StringTable*>(header), storage);
 			}
 
 			if (type == game::ASSET_TYPE_RAWFILE)
 			{
-				auto* raw = static_cast<game::RawFile*>(header);
-				const auto size = raw->compressedLen > 0
-					? static_cast<std::size_t>(raw->compressedLen)
-					: static_cast<std::size_t>(raw->len) + 1;
-				if (!raw->buffer || raw->len < 0 || size > 64u * 1024u * 1024u)
-				{
-					return false;
-				}
-
-				owned.assign(raw->buffer, raw->buffer + size);
-				raw->buffer = reinterpret_cast<const char*>(owned.data());
-				return true;
+				return clone_rawfile(static_cast<game::RawFile*>(header), storage);
 			}
 
 			if (type == game::ASSET_TYPE_NET_CONST_STRINGS)
 			{
-				auto* ncs = static_cast<game::NetConstStrings*>(header);
-				if (ncs->entryCount == 0 || ncs->entryCount > 1000000 || !ncs->stringList)
-				{
-					return false;
-				}
-
-				const auto ptrs_bytes = static_cast<std::size_t>(ncs->entryCount) * sizeof(const char*);
-				std::size_t total = ptrs_bytes;
-				for (unsigned int i = 0; i < ncs->entryCount; ++i)
-				{
-					total += bounded_strlen(ncs->stringList[i]);
-				}
-
-				owned.assign(total, 0);
-				auto** dst_ptrs = reinterpret_cast<const char**>(owned.data());
-				auto* dst_text = reinterpret_cast<char*>(owned.data() + ptrs_bytes);
-
-				for (unsigned int i = 0; i < ncs->entryCount; ++i)
-				{
-					const auto len = bounded_strlen(ncs->stringList[i]);
-					dst_ptrs[i] = len ? dst_text : nullptr;
-					if (len)
-					{
-						std::memcpy(dst_text, ncs->stringList[i], len - 1);
-						dst_text += len;
-					}
-				}
-
-				ncs->stringList = dst_ptrs;
-				return true;
+				return clone_net_const_strings(static_cast<game::NetConstStrings*>(header), storage);
 			}
 
 			return false;
@@ -402,6 +368,9 @@ namespace usermap_base
 
 		void apply_ents_shape_patch()
 		{
+			std::vector<std::pair<game::MapEnts*, std::string>> base_ents;
+			game::MapEnts* own_ents = nullptr;
+
 			restore_ents_patches();
 			if (!ents_pending)
 			{
@@ -415,9 +384,6 @@ namespace usermap_base
 			}
 
 			const auto* entries = reinterpret_cast<const game::DB_AssetEntry*>(game::s_assetManager_table.get());
-			game::MapEnts* own_ents = nullptr;
-			std::vector<std::pair<game::MapEnts*, std::string>> base_ents;
-
 			for (std::uint32_t i = 0; i < asset_table_size; ++i)
 			{
 				const auto& entry = entries[i];
@@ -447,18 +413,18 @@ namespace usermap_base
 				return;
 			}
 
-			const auto* src = reinterpret_cast<const std::uint8_t*>(own_ents->havokEntsShapeData);
+			const char* src = own_ents->havokEntsShapeData;
 			const auto size = own_ents->havokEntsShapeDataSize;
 
 			for (const auto& [other, zone] : base_ents)
 			{
-				if (!other->havokEntsShapeData || other->havokEntsShapeData == own_ents->havokEntsShapeData ||
+				if (!other->havokEntsShapeData || other->havokEntsShapeData == src ||
 					other->havokEntsShapeDataSize != size)
 				{
 					continue;
 				}
 
-				auto* dst = reinterpret_cast<std::uint8_t*>(other->havokEntsShapeData);
+				char* dst = other->havokEntsShapeData;
 				ents_patch patch{dst, size, zone, {}, {}, {}};
 
 				for (std::uint32_t i = 0; i < size; ++i)
@@ -527,15 +493,10 @@ namespace usermap_base
 						}
 
 						std::memcpy(existing, thrown, size);
-						std::vector<std::uint8_t> owned;
-						const auto ok = clone_asset_payload(type, existing, owned);
+						const auto ok = clone_asset_payload(type, existing, *target);
 						*reinterpret_cast<const char**>(existing) = *reinterpret_cast<const char* const*>(target->base_bytes.data());
 
-						if (ok)
-						{
-							target->owned = std::move(owned);
-						}
-						else
+						if (!ok)
 						{
 							std::memcpy(existing, target->base_bytes.data(), target->base_bytes.size());
 						}
@@ -568,15 +529,13 @@ namespace usermap_base
 
 		void free_zones_stub(void* table, void* mask, void* list)
 		{
-			if ((!swapped_assets.empty() || !patched_ents.empty()) && list)
+			const auto* free_list = static_cast<const zone_free_list*>(list);
+			if ((!swapped_assets.empty() || !patched_ents.empty()) && free_list && free_list->slots)
 			{
-				const auto* slots = *reinterpret_cast<const std::uint16_t* const*>(list);
-				const auto count = *reinterpret_cast<const std::uint32_t*>(static_cast<const std::uint8_t*>(list) + 8);
 				bool should_restore = false;
-
-				for (std::uint32_t i = 0; slots && i < count && i < 512 && !should_restore; ++i)
+				for (std::uint32_t i = 0; i < free_list->count && i < 512 && !should_restore; ++i)
 				{
-					const auto* zone = game::DB_Zones_GetZoneNameFromIndex(slots[i]);
+					const auto* zone = game::DB_Zones_GetZoneNameFromIndex(free_list->slots[i]);
 					if (is_map_own_zone(zone))
 					{
 						should_restore = true;
@@ -644,12 +603,15 @@ namespace usermap_base
 
 	void load_before(const char* zone_name, const std::function<void(const char*, const load_mode&)>& load)
 	{
+		static std::deque<std::string> retained_names;
+		std::string text;
+		parsed_base parsed{};
+
 		if (!zone_name || !valid_zone_name(zone_name))
 		{
 			return;
 		}
 
-		std::string text;
 		if (!utils::io::read_file(utils::string::va("usermaps/%s/%s.base", zone_name, zone_name), &text))
 		{
 			if (current_usermap == zone_name)
@@ -664,29 +626,24 @@ namespace usermap_base
 			return;
 		}
 
-		std::vector<base_entry> zones;
-		std::vector<asset_override> overrides;
-		std::vector<std::string> rejected;
-		parse_base_file(text, zones, overrides, rejected);
-
-		for (const auto& bad : rejected)
+		parsed = parse_base_file(text);
+		for (const auto& bad : parsed.rejected)
 		{
 			console::error("Invalid base zone entry '%s' in %s.base\n", bad.data(), zone_name);
 		}
 
 		current_usermap = zone_name;
 		current_bases.clear();
-		current_overrides = std::move(overrides);
+		current_overrides = std::move(parsed.overrides);
 		ents_pending = true;
 		nav_pending = true;
 
-		for (const auto& zone : zones)
+		for (const auto& zone : parsed.zones)
 		{
 			current_bases.push_back(zone.name);
 		}
 
-		static std::deque<std::string> retained_names;
-		for (const auto& zone : zones)
+		for (const auto& zone : parsed.zones)
 		{
 			if (!fastfiles::exists(zone.name, true))
 			{

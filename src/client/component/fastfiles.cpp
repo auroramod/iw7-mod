@@ -66,7 +66,7 @@ namespace fastfiles
 			});
 
 			console::info("Loading zone %s\n", parent_name);
-			return db_load_x_zone_hook.invoke<void>(parent_name, zone_flags, is_base_map, failure_mode);
+			db_load_x_zone_hook.invoke<void>(parent_name, zone_flags, is_base_map, failure_mode);
 		}
 
 		game::dvar_t* g_dump_scripts;
