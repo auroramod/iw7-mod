@@ -1416,9 +1416,7 @@ std::uintptr_t link_mapents_stub(void** pointer) {
         std::memcpy(block + static_cast<std::size_t>(i) * record_bytes, array + static_cast<std::size_t>(moved_record_source(i, reserved, added)) * record_bytes, record_bytes);
     const auto old_total = total, old_reserved = reserved, old_server_end = server_end;
     const auto before = remap_part_records(s, old_reserved, added, old_total, false);
-    wchar_t no_remap_env[16]{};
-    const auto remap = !parse_count(L"-agent-capacity-no-record-remap", 1) &&
-        true;
+    const auto remap = !parse_count(L"-agent-capacity-no-record-remap", 1);
     const auto after = remap_part_records(s, old_reserved, added, old_total, remap);
     const auto* old_array = array;
     record_block = block;
