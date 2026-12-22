@@ -19,7 +19,7 @@ namespace demonware
 
 		static std::string data;
 
-		if (!utils::io::read_file(std::filesystem::current_path().string() + "/"s + "iw7-mod"s + "publisher_variables.json", &data))
+		if (!utils::io::read_file(std::filesystem::current_path().string() + "/iw7-mod/publisher_variables.json"s, &data))
 		{
 			data = utils::nt::load_resource(DW_PUBVARS);
 		}
