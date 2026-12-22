@@ -8,6 +8,7 @@
 #include "console/console.hpp"
 
 #include "filesystem.hpp"
+#include "image_pool.hpp"
 
 #include <utils/hook.hpp>
 #include <utils/string.hpp>
@@ -433,6 +434,7 @@ namespace fastfiles
 		{
 			reallocate_asset_pool(game::ASSET_TYPE_STRINGTABLE, 800); // originally 400
 			reallocate_asset_pool(game::ASSET_TYPE_FX, 2048); // originally 16, iw6 uses 2048
+			reallocate_asset_pool(game::ASSET_TYPE_IMAGE, image_pool::image_count); // originally 15616
 
 #define INIT_ASSET_POOL(x) \
     pool_inits[x] = pool_init_wrapper<x>;
