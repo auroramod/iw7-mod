@@ -87,7 +87,6 @@ namespace dx
 		{
 			if (GetModuleHandleA("renderdoc.dll"))
 			{
-				// the game creates its device with this flag, which crashes RenderDoc when the game creates its swap chain on the unhooked device
 				flags &= ~D3D11_CREATE_DEVICE_PREVENT_ALTERING_LAYER_SETTINGS_FROM_REGISTRY;
 			}
 

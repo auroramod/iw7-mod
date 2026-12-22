@@ -2398,4 +2398,24 @@ namespace game
 		bool m_disableCreateEntityPhysicsOnInit;
 		bool m_disableCreateEntityScriptableOnInit;
 	};
+
+	struct GfxImageStreamList
+	{
+		unsigned short planeCounts[4];
+		unsigned short imageCount;
+		unsigned short planeOffsets[4];
+		unsigned short unknown12[3];
+		unsigned short* images;
+		float unknown32;
+		int unknown36;
+	};
+	static_assert(sizeof(GfxImageStreamList) == 0x28);
+
+	struct GfxImageStreamPart
+	{
+		unsigned __int64 fileOffset;
+		unsigned __int64 fileOffsetEnd;
+		unsigned __int64 file;
+	};
+	static_assert(sizeof(GfxImageStreamPart) == 0x18);
 }

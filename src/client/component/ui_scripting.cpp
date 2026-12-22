@@ -207,7 +207,7 @@ namespace ui_scripting
 			lua["io"]["directoryexists"] = utils::io::directory_exists;
 			lua["io"]["listfiles"] = utils::io::list_files;
 			lua["io"]["readfile"] = static_cast<std::string(*)(const std::string&)>(utils::io::read_file);
-			lua["io"]["zoneexists"] = [](const std::string& zone)
+			const auto zone_exists = [](const std::string& zone)
 			{
 				if (fastfiles::exists(zone, false))
 				{
@@ -216,6 +216,13 @@ namespace ui_scripting
 
 				return utils::io::file_exists(utils::string::va("usermaps/%s/%s.ff", zone.data(), zone.data()));
 			};
+
+			lua["io"]["zoneexists"] = zone_exists;
+
+			if (lua.get("Engine").is<table>())
+			{
+				lua["Engine"]["IsLevelInFileSystem"] = zone_exists;
+			}
 
 			using game = table;
 			auto game_type = game();
@@ -559,6 +566,11 @@ namespace ui_scripting
 			utils::hook::set(0x1414B4D98, lua_calls::is_development_build_stub); // IsDevelopmentBuild
 
 			game::Dvar_RegisterBool("ui_showList", false, game::DVAR_FLAG_SAVED, "Show the current menus on the UI stack");
+
+			scheduler::once([]()
+			{
+				game::Dvar_RegisterString("ui_cp_scoreboard", "", game::DVAR_FLAG_NONE, "Zombies stats of every player");
+			}, scheduler::pipeline::main);
 
 			utils::hook::jump(0x1411C8DB0, removed_function_stub);
 			utils::hook::jump(0x1411C9330, removed_function_stub);
