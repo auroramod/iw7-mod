@@ -607,7 +607,10 @@ namespace patches
 			game::Dvar_SetFromStringByName("online_mp_party_xpscale", "1", game::DVAR_SOURCE_INTERNAL);
 			game::Dvar_SetFromStringByName("online_mp_missionteam_xpscale", "1", game::DVAR_SOURCE_INTERNAL);
 
-			game::Cbuf_ExecuteBuffer(0, 0, "exec publisher_variables_overide.cfg\n");
+			if (filesystem::exists("publisher_variables_overide.cfg"))
+			{
+				game::Cbuf_ExecuteBuffer(0, 0, "exec publisher_variables_overide.cfg\n");
+			}
 		}
 	}
 
