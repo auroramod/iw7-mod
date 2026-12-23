@@ -34,6 +34,7 @@ namespace usermap_base
 		utils::hook::detour ncs_pass_hook;
 		utils::hook::detour navlist_hook;
 		utils::hook::detour free_zones_hook;
+		utils::hook::detour add_map_ents_hook;
 
 		bool valid_zone_name(const std::string& name)
 		{
@@ -507,6 +508,18 @@ namespace usermap_base
 			drop_asset_hook.invoke<void>(thrown, existing, raw_type);
 		}
 
+		void add_map_ents_stub(game::MapEnts* ents)
+		{
+			add_map_ents_hook.invoke<void>(ents);
+
+			const auto loading_idx = *reinterpret_cast<const int*>(db_loading_zone_index_addr);
+			if (!current_bases.empty() && ents->havokEntsShapeDataSize != 0 &&
+				is_map_own_zone(game::DB_Zones_GetZoneNameFromIndex(loading_idx)))
+			{
+				utils::hook::invoke<void>(0x140571B00, ents); // select the shape list of this map
+			}
+		}
+
 		void ncs_pass_stub()
 		{
 			ncs_pass_hook.invoke<void>();
@@ -684,6 +697,7 @@ namespace usermap_base
 			ncs_pass_hook.create(0x1406D43C0, ncs_pass_stub);
 			navlist_hook.create(0x1405EAAD0, navlist_stub);
 			free_zones_hook.create(0x140A76280, free_zones_stub);
+			add_map_ents_hook.create(0x140572320, add_map_ents_stub);
 		}
 	};
 }

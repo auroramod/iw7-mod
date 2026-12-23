@@ -1922,6 +1922,7 @@ namespace game
 		};
 	}
 	
+#pragma pack(push, 4)
 	struct DB_AssetEntry
 	{
 		XAssetHeader m_header;
@@ -1930,8 +1931,9 @@ namespace game
 		volatile unsigned __int8 m_inuse;
 		unsigned __int8 m_type;
 		unsigned __int16 m_zoneIndex; // 11
-		unsigned __int16 m_printedMissingAsset; // 1
 	};
+#pragma pack(pop)
+	static_assert(sizeof(DB_AssetEntry) == 0x14);
 	
 	using namespace pmem;
 
@@ -2418,4 +2420,50 @@ namespace game
 		unsigned __int64 file;
 	};
 	static_assert(sizeof(GfxImageStreamPart) == 0x18);
+
+	struct GfxSModelDelayedSurf
+	{
+		unsigned int unknown0;
+		unsigned short unknown4;
+		unsigned short surf;
+		unsigned __int64 key;
+	};
+	static_assert(sizeof(GfxSModelDelayedSurf) == 0x10);
+
+	struct GfxSModelSurfList
+	{
+		unsigned __int64 key;
+		unsigned char* run;
+		unsigned int runSurfCount;
+		unsigned char* begin;
+		unsigned char* write;
+		unsigned char* end;
+		unsigned __int64 lowestDelayedKey;
+		GfxSModelDelayedSurf* delayedSurfs;
+		unsigned int delayedCount;
+		unsigned int delayedLimit;
+	};
+	static_assert(sizeof(GfxSModelSurfList) == 0x48);
+
+	struct GfxSModelRegionLists
+	{
+		GfxSModelSurfList lists[4];
+	};
+	static_assert(sizeof(GfxSModelRegionLists) == 0x120);
+
+	struct GfxSModelDrawLists
+	{
+		unsigned int depthSortKey;
+		unsigned char* records;
+		unsigned int recordBytes;
+		unsigned int recordLimit;
+		GfxSModelRegionLists regions[11]; // shadow views only have the first one or two
+	};
+	static_assert(sizeof(GfxSModelDrawLists) == 0xC78);
+
+	struct GfxSModelBatchMask
+	{
+		unsigned __int64 bits[2];
+	};
+	static_assert(sizeof(GfxSModelBatchMask) == 0x10);
 }

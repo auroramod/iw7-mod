@@ -500,6 +500,7 @@ namespace game
 	WEAK symbol<GfxScene> scene{ 0x149BD1300 };
 
 	WEAK symbol<GfxWorld*> g_world{ 0x148B2D7E0 };
+	WEAK symbol<unsigned int> smpFrame{ 0x148F73098 };
 
 	WEAK symbol<void*> off_143D22780{ 0x143D22780 };
 	WEAK symbol<void*> dword_143CA1588{ 0x143CA1588 };

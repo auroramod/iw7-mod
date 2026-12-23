@@ -20,7 +20,14 @@ namespace profile_infos
 {
 	namespace
 	{
-		using profile_map = std::unordered_map<std::uint64_t, profile_info>;
+		struct stored_profile
+		{
+			profile_info info{};
+			game::netadr_s address{};
+			std::chrono::steady_clock::time_point last_seen{};
+		};
+
+		using profile_map = std::unordered_map<std::uint64_t, stored_profile>;
 		utils::concurrency::container<profile_map, std::mutex> profile_mapping{};
 
 		std::optional<profile_info> load_profile_info()
@@ -44,6 +51,65 @@ namespace profile_infos
 			game::PlayercardCache_AddToDownload(0, xuid);
 			*game::g_DWPlayercardCacheDownloadTaskStage = game::PLAYERCARD_CACHE_TASK_STAGE_WAITING;
 		}
+
+		bool is_connected(const std::uint64_t user_id)
+		{
+			const auto* svs_clients = *game::svs_clients;
+			for (unsigned int i = 0; i < *game::svs_numclients; ++i)
+			{
+				std::uint64_t client_id{};
+				game::StringToXUID(svs_clients[i].playerGuid, &client_id);
+
+				if (svs_clients[i].header.state >= 1 && client_id == user_id)
+				{
+					return true;
+				}
+			}
+
+			return false;
+		}
+
+		bool is_joining_again(const profile_map& profiles, const std::uint64_t user_id, const game::netadr_s& sender_addr)
+		{
+			if (!game::Com_IsAnyLocalServerRunning() || game::Com_FrontEnd_IsInFrontEnd())
+			{
+				return false;
+			}
+
+			// The menu runs a server too, so a client that is still in it can send us the profiles of others back
+			for (const auto& [other_id, profile] : profiles)
+			{
+				if (other_id != user_id && profile.address == sender_addr)
+				{
+					return false;
+				}
+			}
+
+			// Nobody else can replace the profile of a connected player
+			return profiles.at(user_id).address == sender_addr || !is_connected(user_id);
+		}
+
+		void remove_left_players()
+		{
+			constexpr auto keep_time = 5min;
+			const auto now = std::chrono::steady_clock::now();
+
+			profile_mapping.access([&](profile_map& profiles)
+			{
+				for (auto& [user_id, profile] : profiles)
+				{
+					if (is_connected(user_id))
+					{
+						profile.last_seen = now;
+					}
+				}
+
+				std::erase_if(profiles, [&](const auto& entry)
+				{
+					return now - entry.second.last_seen > keep_time;
+				});
+			});
+		}
 	}
 
 	profile_info::profile_info(utils::byte_buffer& buffer)
@@ -61,24 +127,6 @@ namespace profile_infos
 		profile_mapping.access([](profile_map& profiles)
 		{
 			profiles.clear();
-		});
-	}
-
-	void remove_profile_info(const std::uint64_t user_id)
-	{
-		profile_mapping.access([user_id](profile_map& profiles)
-		{
-			for (auto i = profiles.begin(); i != profiles.end();)
-			{
-				if (i->first == user_id)
-				{
-					i = profiles.erase(i);
-				}
-				else
-				{
-					i++;
-				}
-			}
 		});
 	}
 
@@ -121,7 +169,7 @@ namespace profile_infos
 			const auto profile_entry = profiles.find(user_id);
 			if (profile_entry != profiles.end())
 			{
-				result = profile_entry->second;
+				result = profile_entry->second.info;
 			}
 #ifdef _DEBUG
 			else
@@ -147,7 +195,7 @@ namespace profile_infos
 		std::vector<std::pair<std::uint64_t, profile_info>> to_send;
 		profile_mapping.access([&](const profile_map& profiles) {
 			for (const auto& entry : profiles) {
-				to_send.push_back(entry);
+				to_send.emplace_back(entry.first, entry.second.info);
 			}
 		});
 
@@ -218,7 +266,7 @@ namespace profile_infos
 
 		profile_mapping.access([&](profile_map& profiles)
 		{
-			profiles[user_id] = info;
+			profiles[user_id] = { info, sender_addr, std::chrono::steady_clock::now() };
 		});
 	}
 
@@ -239,7 +287,19 @@ namespace profile_infos
 					const auto user_id = buffer.read<std::uint64_t>();
 
 					if (profile_mapping.access<bool>([&](profile_map& profiles) {
-						return profiles.count(user_id) > 0; // Do we already have their profile data?
+						const auto entry = profiles.find(user_id);
+						if (entry == profiles.end())
+						{
+							return false;
+						}
+
+						if (!is_joining_again(profiles, user_id, client_addr))
+						{
+							return true; // We already have their profile data
+						}
+
+						profiles.erase(entry);
+						return false;
 					}))
 					{
 						return;
@@ -256,6 +316,8 @@ namespace profile_infos
 					set_playercardcache_to_download(user_id);
 				}
 			});
+
+			scheduler::loop(remove_left_players, scheduler::server, 10s);
 		}
 	};
 }
