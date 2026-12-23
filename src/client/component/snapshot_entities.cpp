@@ -139,7 +139,7 @@ namespace snapshot_entities
 	public:
 		void post_unpack() override
 		{
-			if (utils::flags::has_flag("no-snapshot-entities"))
+			if (utils::flags::has_flag("no-snapshot-entities") || utils::flags::has_flag("agent-capacity"))
 			{
 				return;
 			}

@@ -1,6 +1,7 @@
 #include <std_include.hpp>
 #include "loader/component_loader.hpp"
 
+#include "agent_capacity.hpp"
 #include "party.hpp"
 
 #include "steam/steam.hpp"
@@ -1388,6 +1389,7 @@ namespace party
 				info.set("bots", utils::string::va("%i", get_bot_count()));
 				info.set("sv_maxclients", utils::string::va("%i", *game::svs_numclients));
 				info.set("protocol", utils::string::va("%i", PROTOCOL));
+				info.set("agentcap", agent_capacity::wire_contract());
 				info.set("playmode", utils::string::va("%i", game::Com_GameMode_GetActiveGameMode()));
 				info.set("sv_running", utils::string::va("%i", get_dvar_bool("sv_running") && !game::Com_FrontEndScene_IsActive()));
 				info.set("dedicated", utils::string::va("%i", get_dvar_bool("dedicated")));
@@ -1518,6 +1520,20 @@ namespace party
 				if (info.get("challenge") != server_connection_state.challenge)
 				{
 					info_response_error("Connection failed: Invalid challenge.");
+					return;
+				}
+
+				if (!agent_capacity::compatible_peer(info.get("agentcap")))
+				{
+					const auto peer = info.get("agentcap");
+					if (agent_capacity::installed())
+					{
+						info_response_error("This client is running with -agent-capacity; restart normally to join a standard server.");
+					}
+					else
+					{
+						info_response_error(utils::string::va("This server uses a higher agent capacity (%s); restart with the matching -agent-capacity flag to join.", peer.data()));
+					}
 					return;
 				}
 
